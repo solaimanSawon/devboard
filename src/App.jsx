@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const LABELS = {
   none: { name: 'No label', color: 'transparent' },
-  sage: { name: 'Sage', color: '#9db4a8' },
+  sage: { name: 'Sage', color: '#7fb8ad' },
   slate: { name: 'Slate', color: '#8b9bb4' },
   sand: { name: 'Sand', color: '#c2b280' },
   clay: { name: 'Clay', color: '#b98a7a' },
