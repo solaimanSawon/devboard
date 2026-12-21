@@ -9,7 +9,7 @@ const jwt = require('jsonwebtoken');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'devboard-demo-secret-change-in-production';
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const DATA_FILE = process.env.DATA_FILE || (process.env.VERCEL ? '/tmp/data.json' : path.join(__dirname, 'data.json'));
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
@@ -308,4 +308,7 @@ app.use((req, res) => {
   res.sendFile(path.join(dist, 'index.html'));
 });
 
-app.listen(PORT, () => console.log(`DevBoard চলছে: http://localhost:${PORT}`));
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`DevBoard চলছে: http://localhost:${PORT}`));
+}
+module.exports = app;
