@@ -14,18 +14,36 @@ const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
 
+/* Seed IDs must be deterministic: on Vercel each serverless instance seeds
+   its own /tmp copy, so random UUIDs would differ between the instance that
+   issued the login token / board list and the one serving the next request. */
+const slugId = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const SEED_USER_ID = 'user-demo';
+const SEED_BOARD_ID = 'board-product-launch';
+const SEED_LIST_NAMES = ['Backlog', 'In Progress', 'Review', 'Done'];
+const SEED_CARD_TITLES = [
+  'Design landing page hero', 'Write launch announcement post', 'Pricing page A/B test',
+  'Build authentication flow', 'Payment integration (bKash)', 'Fix overdue badge on cards',
+  'Review onboarding emails', 'QA checkout on slow network', 'Set up CI pipeline',
+  'Database backup schedule', 'Buy domain and SSL',
+];
+
 function seed() {
-  const demoId = id();
-  const boardId = id();
-  const lists = ['Backlog', 'In Progress', 'Review', 'Done'].map((name, i) => ({
-    id: id(), boardId, name, position: i,
+  const demoId = SEED_USER_ID;
+  const boardId = SEED_BOARD_ID;
+  const lists = SEED_LIST_NAMES.map((name, i) => ({
+    id: 'list-' + slugId(name), boardId, name, position: i,
   }));
-  const card = (listIdx, position, title, description, label, due, assignee, checklist) => ({
-    id: id(), boardId, listId: lists[listIdx].id, position, title, description,
-    label, dueDate: due, assignee,
-    checklist: (checklist || []).map(([text, done]) => ({ id: id(), text, done })),
-    createdAt: now(),
-  });
+  let cardSeq = 0;
+  const card = (listIdx, position, title, description, label, due, assignee, checklist) => {
+    const cardId = 'card-seed-' + (++cardSeq);
+    return {
+      id: cardId, boardId, listId: lists[listIdx].id, position, title, description,
+      label, dueDate: due, assignee,
+      checklist: (checklist || []).map(([text, done], i) => ({ id: cardId + '-check-' + (i + 1), text, done })),
+      createdAt: now(),
+    };
+  };
   return {
     users: [{
       id: demoId, name: 'Demo User', email: 'demo@devboard.app',
@@ -54,9 +72,45 @@ function seed() {
   };
 }
 
+/* Older data files carry random seed IDs; remap them to the deterministic
+   ones (and every reference) so a warm instance cannot serve stale IDs. */
+function migrateSeedIds(data) {
+  const remap = new Map();
+  const demo = (data.users || []).find((u) => u.email === 'demo@devboard.app');
+  const demoOldId = demo ? demo.id : null;
+  if (demo && demo.id !== SEED_USER_ID) { remap.set(demo.id, SEED_USER_ID); demo.id = SEED_USER_ID; }
+  const board = (data.boards || []).find((b) => b.name === 'Product Launch'
+    && (b.ownerId === SEED_USER_ID || b.ownerId === demoOldId));
+  const boardOldId = board ? board.id : null;
+  if (board && board.id !== SEED_BOARD_ID) { remap.set(board.id, SEED_BOARD_ID); board.id = SEED_BOARD_ID; }
+  if (board) {
+    for (const l of data.lists || []) {
+      if ((l.boardId === SEED_BOARD_ID || l.boardId === boardOldId) && SEED_LIST_NAMES.includes(l.name)) {
+        const fixed = 'list-' + slugId(l.name);
+        if (l.id !== fixed) { remap.set(l.id, fixed); l.id = fixed; }
+      }
+    }
+    for (const c of data.cards || []) {
+      const idx = SEED_CARD_TITLES.indexOf(c.title);
+      if ((c.boardId === SEED_BOARD_ID || c.boardId === boardOldId) && idx >= 0) {
+        const fixed = 'card-seed-' + (idx + 1);
+        if (c.id !== fixed) { remap.set(c.id, fixed); c.id = fixed; }
+        (c.checklist || []).forEach((item, i) => { item.id = fixed + '-check-' + (i + 1); });
+      }
+    }
+  }
+  if (!remap.size) return false;
+  const fix = (v) => remap.get(v) || v;
+  for (const b of data.boards || []) b.ownerId = fix(b.ownerId);
+  for (const l of data.lists || []) l.boardId = fix(l.boardId);
+  for (const c of data.cards || []) { c.boardId = fix(c.boardId); c.listId = fix(c.listId); }
+  return true;
+}
+
 let db;
 if (fs.existsSync(DATA_FILE)) {
   db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  if (migrateSeedIds(db)) save();
 } else {
   db = seed();
   save();
@@ -75,7 +129,9 @@ function auth(req, res, next) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    const user = db.users.find((u) => u.id === payload.id);
+    /* Email fallback keeps tokens issued before the seed-ID migration valid. */
+    const user = db.users.find((u) => u.id === payload.id)
+      || db.users.find((u) => u.email === payload.email);
     if (!user) return bad(res, 'User not found', 401);
     req.user = user;
     next();
